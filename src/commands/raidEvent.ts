@@ -256,6 +256,10 @@ function buttonRow(eventId: string) {
   );
 }
 
+function eventHeader(event: Pick<RaidEvent, "name" | "date" | "time">): string {
+  return `# 📅 ${event.name}\n## Date: ${event.date} · Time: ${event.time}`;
+}
+
 function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
   const validSignups = Object.entries(event.signups).filter(([, signup]) =>
     isStatusSignup(signup)
@@ -277,8 +281,8 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
 
   let currentEmbed = new EmbedBuilder()
     .setColor(0x5865f2)
-    .setTitle(`📅 ${event.name}`)
-    .setDescription(`**Date:** ${event.date}\n**Time:** ${event.time}\n**Event ID:** \`${event.id}\``)
+    .setTitle("Raid Signups")
+    .setDescription(`Event ID: \`${event.id}\``)
     .addFields(
       { name: "👥 Participants", value: String(signups.length), inline: true },
       { name: "❔ Tentative", value: String(tentativeSignups.length), inline: true },
@@ -438,6 +442,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   };
 
   await interaction.reply({
+    content: eventHeader(event),
     embeds: createEventEmbeds(event, interaction.guild),
     components: [buttonRow(event.id)]
   });
@@ -467,6 +472,7 @@ async function updateEventMessage(
     throw new Error("The event's channel is no longer available.");
   }
   await channel.messages.edit(event.messageId, {
+    content: eventHeader(event),
     embeds: createEventEmbeds(event, interaction.guild),
     components: [buttonRow(event.id)]
   });
