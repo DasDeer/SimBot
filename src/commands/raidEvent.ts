@@ -7,6 +7,7 @@ import {
   ButtonInteraction,
   ButtonStyle,
   ChatInputCommandInteraction,
+  Client,
   EmbedBuilder,
   Guild,
   MessageFlags,
@@ -485,15 +486,30 @@ async function updateEventMessage(
   if (!interaction.guild || interaction.guildId !== event.guildId) {
     throw new Error("The event belongs to a different server.");
   }
-  const channel = await interaction.guild.channels.fetch(event.channelId);
+  await updateEventMessageInGuild(interaction.guild, event);
+}
+
+async function updateEventMessageInGuild(guild: Guild, event: RaidEvent): Promise<void> {
+  const channel = await guild.channels.fetch(event.channelId);
   if (!channel?.isTextBased() || !("messages" in channel)) {
     throw new Error("The event's channel is no longer available.");
   }
   await channel.messages.edit(event.messageId, {
     content: eventHeader(event),
-    embeds: createEventEmbeds(event, interaction.guild),
+    embeds: createEventEmbeds(event, guild),
     components: [buttonRow(event.id)]
   });
+}
+
+export async function refreshStoredEvents(client: Client): Promise<void> {
+  for (const event of loadEvents()) {
+    try {
+      const guild = await client.guilds.fetch(event.guildId);
+      await updateEventMessageInGuild(guild, event);
+    } catch (error) {
+      console.error(`Failed to refresh raid event ${event.id}:`, error);
+    }
+  }
 }
 
 export async function handleInteraction(

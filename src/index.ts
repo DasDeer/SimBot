@@ -2,7 +2,10 @@ import { Client } from "discord.js";
 import { deployCommands, getCommandsForGuild } from "./deploy-commands";
 import { commands } from "./commands";
 import { config } from "./config";
-import { handleInteraction as handleRaidEventInteraction } from "./commands/raidEvent";
+import {
+  handleInteraction as handleRaidEventInteraction,
+  refreshStoredEvents as refreshStoredRaidEvents
+} from "./commands/raidEvent";
 
 const client = new Client({
   intents: [
@@ -17,6 +20,11 @@ const client = new Client({
 
 client.once("clientReady", async () => {
   console.log("SimBot is ready! 🤖");
+  try {
+    await refreshStoredRaidEvents(client);
+  } catch (error) {
+    console.error("Failed to refresh saved raid events:", error);
+  }
   await deployCommands();
 });
 
