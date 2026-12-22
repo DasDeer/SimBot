@@ -292,6 +292,10 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
   const deniedSignups = validSignups.filter(
     ([, signup]) => isStatusSignup(signup) && signup.status === "deny"
   );
+  const signupNumberByUserId = new Map<string, number>();
+  validSignups.forEach(([userId], index) => {
+    signupNumberByUserId.set(userId, index + 1);
+  });
   const roles: Array<{ role: Role; label: string; emoji: string }> = [
     { role: "Tank", label: "Tanks", emoji: "tank" },
     { role: "Healer", label: "Healers", emoji: "healer" },
@@ -361,7 +365,7 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
     };
 
     for (const [userId, signup] of entries) {
-      const line = `<@${userId}> — ${signup.specialization} ${emojiForGuild(guild, signup.className)}`;
+      const line = `**${signupNumberByUserId.get(userId)!}.** <@${userId}> — ${signup.specialization} ${emojiForGuild(guild, signup.className)}`;
       const nextChunk = chunk ? `${chunk}\n${line}` : line;
       if (nextChunk.length > 1000) addChunk();
       chunk = chunk ? `${chunk}\n${line}` : line;
@@ -395,7 +399,7 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
     };
 
     for (const [userId] of entries) {
-      const line = `<@${userId}>`;
+      const line = `**${signupNumberByUserId.get(userId)!}.** <@${userId}>`;
       const nextChunk = chunk ? `${chunk}\n${line}` : line;
       if (nextChunk.length > 1000) addChunk();
       chunk = chunk ? `${chunk}\n${line}` : line;
