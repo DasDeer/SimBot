@@ -353,13 +353,14 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
     addChunk();
   }
 
+  const classCountEntries: string[] = [];
   for (const className of Object.keys(classData)) {
     const count = classCounts.get(className);
     if (count === undefined) continue;
-    addRosterField(
-      `${emojiForGuild(guild, className)} ${className}`,
-      String(count)
-    );
+    classCountEntries.push(`${emojiForGuild(guild, className)} ${className}: ${count}`);
+  }
+  if (classCountEntries.length > 0) {
+    addRosterField("Class counts", classCountEntries.join(" · "));
   }
 
   if (embeds.length > 10) {
