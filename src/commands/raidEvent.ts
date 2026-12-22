@@ -49,6 +49,11 @@ type RaidEvent = {
   signups: Record<string, Signup>;
 };
 
+type EventStore = {
+  events: RaidEvent[];
+  mainSpecs: Record<string, ClassSignup>;
+};
+
 const eventStorePath = path.join(process.cwd(), "data", "raid-events.json");
 const customIdPrefix = "simbot:raid";
 
@@ -197,44 +202,117 @@ function isRaidEvent(value: unknown): value is RaidEvent {
   });
 }
 
-function loadEvents(): RaidEvent[] {
+function isStoredClassSignup(value: unknown): value is ClassSignup {
+  if (!value || typeof value !== "object") return false;
+  const signup = value as Record<string, unknown>;
+  return typeof signup.className === "string"
+    && typeof signup.specialization === "string"
+    && !!classData[signup.className]?.specializations[signup.specialization];
+}
+
+function loadEventStore(): EventStore {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(eventStorePath, "utf8"));
-    if (!Array.isArray(parsed) || !parsed.every(isRaidEvent)) {
-      throw new Error("Raid event data is invalid; expected an array of valid raid events.");
-    }
-    const events = parsed as RaidEvent[];
-    let migratedLegacySpecialization = false;
-    for (const event of events) {
-      for (const signup of Object.values(event.signups)) {
-        if (
-          isClassSignup(signup)
-          && signup.className === "Rogue"
-          && signup.specialization === "Outlaw"
-        ) {
-          signup.specialization = "Combat";
-          migratedLegacySpecialization = true;
-        }
+    if (Array.isArray(parsed)) {
+      if (!parsed.every(isRaidEvent)) {
+        throw new Error("Raid event data is invalid; expected an array of valid raid events.");
       }
+      return { events: parsed, mainSpecs: {} };
     }
-    if (migratedLegacySpecialization) saveEvents(events);
-    return events;
+
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("Raid event data is invalid; expected an event store.");
+    }
+    const store = parsed as { events?: unknown; mainSpecs?: unknown };
+    if (
+      !Array.isArray(store.events)
+      || !store.events.every(isRaidEvent)
+      || (store.mainSpecs !== undefined
+        && (!store.mainSpecs
+          || typeof store.mainSpecs !== "object"
+          || Array.isArray(store.mainSpecs)
+          || !Object.entries(store.mainSpecs).every(([userId, signup]) =>
+            userId.length > 0 && isStoredClassSignup(signup)
+          )))
+    ) {
+      throw new Error("Raid event data is invalid; expected valid events and saved main specs.");
+    }
+    return {
+      events: store.events,
+      mainSpecs: (store.mainSpecs ?? {}) as Record<string, ClassSignup>
+    };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { events: [], mainSpecs: {} };
+    }
     throw error;
   }
 }
 
-function saveEvents(events: RaidEvent[]): void {
+function saveEventStore(store: EventStore): void {
   const directory = path.dirname(eventStorePath);
   fs.mkdirSync(directory, { recursive: true });
   const temporaryPath = `${eventStorePath}.tmp`;
-  fs.writeFileSync(temporaryPath, JSON.stringify(events, null, 2), "utf8");
+  fs.writeFileSync(temporaryPath, JSON.stringify(store, null, 2), "utf8");
   fs.renameSync(temporaryPath, eventStorePath);
+}
+
+function loadEvents(): RaidEvent[] {
+  const store = loadEventStore();
+  const events = store.events;
+  let migratedLegacySpecialization = false;
+  for (const event of events) {
+    for (const signup of Object.values(event.signups)) {
+      if (
+        isClassSignup(signup)
+        && signup.className === "Rogue"
+        && signup.specialization === "Outlaw"
+      ) {
+        signup.specialization = "Combat";
+        migratedLegacySpecialization = true;
+      }
+    }
+  }
+  if (migratedLegacySpecialization) saveEventStore(store);
+  return events;
+}
+
+function saveEvents(events: RaidEvent[]): void {
+  const store = loadEventStore();
+  saveEventStore({ ...store, events });
+}
+
+function saveMainSpec(userId: string, signup: ClassSignup): void {
+  const store = loadEventStore();
+  store.mainSpecs[userId] = signup;
+  saveEventStore(store);
+}
+
+function saveSignup(
+  event: RaidEvent,
+  userId: string,
+  signup: Signup,
+  saveAsMainSpec = false
+): void {
+  const store = loadEventStore();
+  const eventIndex = store.events.findIndex(existingEvent => existingEvent.id === event.id);
+  if (eventIndex < 0) {
+    throw new Error(`Raid event ${event.id} disappeared while saving a signup.`);
+  }
+  store.events[eventIndex].signups[userId] = signup;
+  if (saveAsMainSpec && isClassSignup(signup)) {
+    store.mainSpecs[userId] = signup;
+  }
+  saveEventStore(store);
+  event.signups = store.events[eventIndex].signups;
 }
 
 function getEvent(eventId: string): RaidEvent | undefined {
   return loadEvents().find(event => event.id === eventId);
+}
+
+function getMainSpec(userId: string): ClassSignup | undefined {
+  return loadEventStore().mainSpecs[userId];
 }
 
 export function removeEventFromStore(eventId: string, guildId: string): RaidEvent | undefined {
@@ -251,9 +329,14 @@ function buttonRow(eventId: string) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`${customIdPrefix}:accept:${eventId}`)
-      .setLabel("Accept")
+      .setLabel("Accept as MS")
       .setEmoji("✅")
       .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`${customIdPrefix}:accept-alt:${eventId}`)
+      .setLabel("Accept as Alt/OS")
+      .setEmoji("🟨")
+      .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(`${customIdPrefix}:tentative:${eventId}`)
       .setLabel("Tentative")
@@ -413,9 +496,16 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
   return embeds;
 }
 
-function createClassMenu(eventId: string, userId: string, guild: Guild) {
+type SignupMode = "main" | "alternate";
+
+function createClassMenu(
+  eventId: string,
+  userId: string,
+  guild: Guild,
+  mode: SignupMode
+) {
   const menu = new StringSelectMenuBuilder()
-    .setCustomId(`${customIdPrefix}:class:${eventId}:${userId}`)
+    .setCustomId(`${customIdPrefix}:class:${eventId}:${userId}:${mode}`)
     .setPlaceholder("Choose your WoW class")
     .addOptions(
       Object.keys(classData).map(className => ({
@@ -427,11 +517,16 @@ function createClassMenu(eventId: string, userId: string, guild: Guild) {
   return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu);
 }
 
-function createSpecializationMenu(eventId: string, userId: string, className: string) {
+function createSpecializationMenu(
+  eventId: string,
+  userId: string,
+  className: string,
+  mode: SignupMode
+) {
   const classInfo = classData[className];
   const classKey = className.toLowerCase().replace(/ /g, "-");
   const menu = new StringSelectMenuBuilder()
-    .setCustomId(`${customIdPrefix}:spec:${eventId}:${userId}:${classKey}`)
+    .setCustomId(`${customIdPrefix}:spec:${eventId}:${userId}:${classKey}:${mode}`)
     .setPlaceholder("Choose your specialization")
     .addOptions(
       Object.keys(classInfo.specializations).map(specialization => ({
@@ -440,6 +535,52 @@ function createSpecializationMenu(eventId: string, userId: string, className: st
       }))
     );
   return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu);
+}
+
+function createMainSpecClassMenu(userId: string, guild: Guild) {
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(`${customIdPrefix}:main-class:${userId}`)
+    .setPlaceholder("Choose your WoW class")
+    .addOptions(
+      Object.keys(classData).map(className => ({
+        label: className,
+        value: className,
+        emoji: emojiOptionForGuild(guild, className)
+      }))
+    );
+  return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu);
+}
+
+function createMainSpecMenu(userId: string, className: string) {
+  const classInfo = classData[className];
+  const classKey = className.toLowerCase().replace(/ /g, "-");
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(`${customIdPrefix}:main-spec:${userId}:${classKey}`)
+    .setPlaceholder("Choose your specialization")
+    .addOptions(
+      Object.keys(classInfo.specializations).map(specialization => ({
+        label: specialization,
+        value: specialization
+      }))
+    );
+  return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu);
+}
+
+export async function beginMainSpecSelection(
+  interaction: ChatInputCommandInteraction
+): Promise<void> {
+  if (!interaction.guild) {
+    await interaction.reply({
+      content: "Could not load the server's class emojis.",
+      flags: MessageFlags.Ephemeral
+    });
+    return;
+  }
+  await interaction.reply({
+    content: "Choose your main class:",
+    components: [createMainSpecClassMenu(interaction.user.id, interaction.guild)],
+    flags: MessageFlags.Ephemeral
+  });
 }
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -555,6 +696,43 @@ export async function handleInteraction(
   if (parts[0] !== "simbot" || parts[1] !== "raid") return;
 
   const action = parts[2];
+  if (action === "main-class" && interaction.isStringSelectMenu()) {
+    const userId = parts[3];
+    const className = interaction.values[0];
+    if (userId !== interaction.user.id || !classData[className]) {
+      await interaction.reply({ content: "This main spec menu is not valid for you.", flags: 64 });
+      return;
+    }
+    await interaction.update({
+      content: `You chose **${className}**. Now choose your main specialization:`,
+      components: [createMainSpecMenu(userId, className)]
+    });
+    return;
+  }
+
+  if (action === "main-spec" && interaction.isStringSelectMenu()) {
+    const userId = parts[3];
+    const classKey = parts[4];
+    const selectedClass = Object.keys(classData).find(
+      className => className.toLowerCase().replace(/ /g, "-") === classKey
+    );
+    const specialization = interaction.values[0];
+    if (
+      userId !== interaction.user.id
+      || !selectedClass
+      || !classData[selectedClass].specializations[specialization]
+    ) {
+      await interaction.reply({ content: "This main specialization menu is not valid for you.", flags: 64 });
+      return;
+    }
+    saveMainSpec(userId, { className: selectedClass, specialization });
+    await interaction.update({
+      content: `Saved **${specialization} ${selectedClass}** as your main spec.`,
+      components: []
+    });
+    return;
+  }
+
   const eventId = parts[3];
   const event = eventId ? getEvent(eventId) : undefined;
   if (!event) {
@@ -573,21 +751,24 @@ export async function handleInteraction(
   }
 
   if ((action === "tentative" || action === "deny") && interaction.isButton()) {
-    event.signups[interaction.user.id] = { status: action };
-    const events = loadEvents();
-    const eventIndex = events.findIndex(existingEvent => existingEvent.id === event.id);
-    if (eventIndex < 0) {
-      throw new Error(`Raid event ${event.id} disappeared while saving a signup.`);
-    }
-    events[eventIndex] = event;
-    saveEvents(events);
+    saveSignup(event, interaction.user.id, { status: action });
 
     await interaction.deferUpdate();
     await updateEventMessage(interaction, event);
     return;
   }
 
-  if (action === "accept" && interaction.isButton()) {
+  if ((action === "accept" || action === "accept-alt") && interaction.isButton()) {
+    const mode: SignupMode = action === "accept-alt" ? "alternate" : "main";
+    if (mode === "main") {
+      const mainSpec = getMainSpec(interaction.user.id);
+      if (mainSpec) {
+        saveSignup(event, interaction.user.id, mainSpec);
+        await interaction.deferUpdate();
+        await updateEventMessage(interaction, event);
+        return;
+      }
+    }
     if (!interaction.guild) {
       await interaction.reply({
         content: "Could not load the server's class emojis.",
@@ -596,8 +777,8 @@ export async function handleInteraction(
       return;
     }
     await interaction.reply({
-      content: `Signing up for **${event.name}**. Choose your class:`,
-      components: [createClassMenu(event.id, interaction.user.id, interaction.guild)],
+      content: `Signing up for **${event.name}**. Choose your ${mode === "alternate" ? "alt/OS " : ""}class:`,
+      components: [createClassMenu(event.id, interaction.user.id, interaction.guild, mode)],
       flags: 64
     });
     return;
@@ -605,6 +786,7 @@ export async function handleInteraction(
 
   if (action === "class" && interaction.isStringSelectMenu()) {
     const userId = parts[4];
+    const mode: SignupMode = parts[5] === "alternate" ? "alternate" : "main";
     const className = interaction.values[0];
     if (userId !== interaction.user.id || !classData[className]) {
       await interaction.reply({ content: "This signup menu is not valid for you.", flags: 64 });
@@ -619,7 +801,7 @@ export async function handleInteraction(
     }
     await interaction.update({
       content: `You chose **${className}**. Now choose your specialization:`,
-      components: [createSpecializationMenu(event.id, userId, className)]
+      components: [createSpecializationMenu(event.id, userId, className, mode)]
     });
     return;
   }
@@ -627,6 +809,7 @@ export async function handleInteraction(
   if (action === "spec" && interaction.isStringSelectMenu()) {
     const userId = parts[4];
     const classKey = parts[5];
+    const mode: SignupMode = parts[6] === "alternate" ? "alternate" : "main";
     const selectedClass = Object.keys(classData).find(
       className => className.toLowerCase().replace(/ /g, "-") === classKey
     );
@@ -640,41 +823,39 @@ export async function handleInteraction(
       return;
     }
 
-    event.signups[userId] = { className: selectedClass, specialization };
+    saveSignup(
+      event,
+      userId,
+      { className: selectedClass, specialization },
+      mode === "main"
+    );
+
+    await interaction.deferUpdate();
+    await updateEventMessage(interaction, event);
+    await interaction.deleteReply();
+    return;
+  }
+
+  if (action === "remove" && interaction.isButton()) {
+    if (!event.signups[interaction.user.id]) {
+      await interaction.reply({
+        content: "You are not signed up for this event.",
+        flags: MessageFlags.Ephemeral
+      });
+      return;
+    }
+
+    delete event.signups[interaction.user.id];
     const events = loadEvents();
     const eventIndex = events.findIndex(existingEvent => existingEvent.id === event.id);
     if (eventIndex < 0) {
-      throw new Error(`Raid event ${event.id} disappeared while saving a signup.`);
+      throw new Error(`Raid event ${event.id} disappeared while removing a signup.`);
     }
     events[eventIndex] = event;
     saveEvents(events);
 
     await interaction.deferUpdate();
     await updateEventMessage(interaction, event);
-      await interaction.deleteReply();
-      return;
-    }
-
-    if (action === "remove" && interaction.isButton()) {
-      if (!event.signups[interaction.user.id]) {
-        await interaction.reply({
-          content: "You are not signed up for this event.",
-          flags: MessageFlags.Ephemeral
-        });
-        return;
-      }
-
-      delete event.signups[interaction.user.id];
-      const events = loadEvents();
-      const eventIndex = events.findIndex(existingEvent => existingEvent.id === event.id);
-      if (eventIndex < 0) {
-        throw new Error(`Raid event ${event.id} disappeared while removing a signup.`);
-      }
-      events[eventIndex] = event;
-      saveEvents(events);
-
-      await interaction.deferUpdate();
-      await updateEventMessage(interaction, event);
-      return;
-    }
+    return;
+  }
 }

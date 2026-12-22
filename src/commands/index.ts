@@ -12,6 +12,7 @@ import * as playYoutube from "./playYoutube";
 import * as nextAudio from "./nextAudio";
 import * as raidEvent from "./raidEvent";
 import * as deleteRaidEvent from "./deleteRaidEvent";
+import * as foreverMainSpec from "./foreverMainSpec";
 
 // Export commands by their .data.name property
 export const commands = [
@@ -28,5 +29,6 @@ export const commands = [
   playYoutube,
   nextAudio,
   raidEvent,
-  deleteRaidEvent
+  deleteRaidEvent,
+  foreverMainSpec
 ];
