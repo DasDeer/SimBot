@@ -276,8 +276,25 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
   const deniedSignups = validSignups.filter(
     ([, signup]) => isStatusSignup(signup) && signup.status === "deny"
   );
-  const countRole = (role: Role) =>
-    signups.filter(signup => classData[signup.className]?.specializations[signup.specialization] === role).length;
+  const roles: Array<{ role: Role; label: string; emoji: string }> = [
+    { role: "Tank", label: "Tanks", emoji: "tank" },
+    { role: "Healer", label: "Healers", emoji: "healer" },
+    { role: "Melee DPS", label: "Melee DPS", emoji: "dps" },
+    { role: "Ranged DPS", label: "Ranged DPS", emoji: "dps" }
+  ];
+  const roleSignups: Record<Role, Array<[string, ClassSignup]>> = {
+    Tank: [],
+    Healer: [],
+    "Melee DPS": [],
+    "Ranged DPS": []
+  };
+  const classCounts = new Map<string, number>();
+  for (const entry of classSignups) {
+    const [userId, signup] = entry;
+    const role = classData[signup.className].specializations[signup.specialization];
+    roleSignups[role].push([userId, signup]);
+    classCounts.set(signup.className, (classCounts.get(signup.className) ?? 0) + 1);
+  }
 
   let currentEmbed = new EmbedBuilder()
     .setColor(0x5865f2)
@@ -286,15 +303,11 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
     .addFields(
       { name: "👥 Participants", value: String(signups.length), inline: true },
       { name: "❔ Tentative", value: String(tentativeSignups.length), inline: true },
-      { name: "❌ Deny", value: String(deniedSignups.length), inline: true },
-      { name: `${emojiForGuild(guild, "tank")} Tanks`, value: String(countRole("Tank")), inline: true },
-      { name: `${emojiForGuild(guild, "healer")} Healers`, value: String(countRole("Healer")), inline: true },
-      { name: `${emojiForGuild(guild, "dps")} Melee DPS`, value: String(countRole("Melee DPS")), inline: true },
-      { name: `${emojiForGuild(guild, "dps")} Ranged DPS`, value: String(countRole("Ranged DPS")), inline: true }
+      { name: "❌ Deny", value: String(deniedSignups.length), inline: true }
     );
 
   const embeds = [currentEmbed];
-  let fieldCount = 7;
+  let fieldCount = 3;
   let textLength = currentEmbed.toJSON().title!.length
     + currentEmbed.toJSON().description!.length
     + currentEmbed.toJSON().fields!.reduce(
@@ -317,26 +330,22 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
     textLength += fieldName.length + fieldValue.length;
   };
 
-  for (const className of Object.keys(classData)) {
-    const entries = classSignups
-      .map(([userId, signup], index) => ({ userId, signup, number: index + 1 }))
-      .filter(({ signup }) => signup.className === className)
-      .map(({ userId, signup, number }) =>
-        `**${number}.** <@${userId}> — ${signup.specialization}`
-      );
-    if (entries.length === 0) continue;
-    const lines = entries;
+  for (const { role, label, emoji } of roles) {
+    const entries = roleSignups[role];
+    const fieldName = `${emojiForGuild(guild, emoji)} ${label} (${entries.length})`;
     let chunk = "";
     let chunkIndex = 0;
-
     const addChunk = () => {
-      const fieldName = `${emojiForGuild(guild, className)} ${className}${chunkIndex > 0 ? " (continued)" : ""}`;
-      addRosterField(fieldName, chunk);
+      addRosterField(
+        `${fieldName}${chunkIndex > 0 ? " (continued)" : ""}`,
+        chunk || "No participants."
+      );
       chunk = "";
       chunkIndex += 1;
     };
 
-    for (const line of lines) {
+    for (const [userId, signup] of entries) {
+      const line = `<@${userId}> — ${signup.specialization} ${emojiForGuild(guild, signup.className)}`;
       const nextChunk = chunk ? `${chunk}\n${line}` : line;
       if (nextChunk.length > 1000) addChunk();
       chunk = chunk ? `${chunk}\n${line}` : line;
@@ -344,29 +353,13 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
     addChunk();
   }
 
-  for (const [fieldName, entries] of [
-    ["Tentative", tentativeSignups],
-    ["Deny", deniedSignups]
-  ] as const) {
-    let chunk = "";
-    let chunkIndex = 0;
-    const addChunk = () => {
-      addRosterField(`${fieldName}${chunkIndex > 0 ? " (continued)" : ""}`, chunk);
-      chunk = "";
-      chunkIndex += 1;
-    };
-
-    for (const [userId] of entries) {
-      const line = `<@${userId}>`;
-      const nextChunk = chunk ? `${chunk}\n${line}` : line;
-      if (nextChunk.length > 1000) addChunk();
-      chunk = chunk ? `${chunk}\n${line}` : line;
-    }
-    if (chunk) addChunk();
-  }
-
-  if (validSignups.length === 0) {
-    currentEmbed.addFields({ name: "Roster", value: "No participants yet." });
+  for (const className of Object.keys(classData)) {
+    const count = classCounts.get(className);
+    if (count === undefined) continue;
+    addRosterField(
+      `${emojiForGuild(guild, className)} ${className}`,
+      String(count)
+    );
   }
 
   if (embeds.length > 10) {
