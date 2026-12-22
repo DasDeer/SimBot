@@ -501,14 +501,31 @@ async function updateEventMessageInGuild(guild: Guild, event: RaidEvent): Promis
   });
 }
 
+function isUnknownMessageError(error: unknown): boolean {
+  return typeof error === "object"
+    && error !== null
+    && "code" in error
+    && error.code === 10008;
+}
+
 export async function refreshStoredEvents(client: Client): Promise<void> {
+  const missingMessages: string[] = [];
   for (const event of loadEvents()) {
     try {
       const guild = await client.guilds.fetch(event.guildId);
       await updateEventMessageInGuild(guild, event);
     } catch (error) {
+      if (isUnknownMessageError(error)) {
+        missingMessages.push(`${event.name} (${event.id})`);
+        continue;
+      }
       console.error(`Failed to refresh raid event ${event.id}:`, error);
     }
+  }
+  if (missingMessages.length > 0) {
+    console.warn(
+      `Skipped refreshing ${missingMessages.length} raid event(s) because their Discord messages no longer exist: ${missingMessages.join("; ")}`
+    );
   }
 }
 
