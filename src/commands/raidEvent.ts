@@ -88,7 +88,7 @@ const classData: Record<string, { specializations: Record<string, Role> }> = {
   Rogue: {
     specializations: {
       Assassination: "Melee DPS",
-      Outlaw: "Melee DPS",
+      Combat: "Melee DPS",
       Subtlety: "Melee DPS"
     }
   },
@@ -203,7 +203,22 @@ function loadEvents(): RaidEvent[] {
     if (!Array.isArray(parsed) || !parsed.every(isRaidEvent)) {
       throw new Error("Raid event data is invalid; expected an array of valid raid events.");
     }
-    return parsed as RaidEvent[];
+    const events = parsed as RaidEvent[];
+    let migratedLegacySpecialization = false;
+    for (const event of events) {
+      for (const signup of Object.values(event.signups)) {
+        if (
+          isClassSignup(signup)
+          && signup.className === "Rogue"
+          && signup.specialization === "Outlaw"
+        ) {
+          signup.specialization = "Combat";
+          migratedLegacySpecialization = true;
+        }
+      }
+    }
+    if (migratedLegacySpecialization) saveEvents(events);
+    return events;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
