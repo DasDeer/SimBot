@@ -363,6 +363,30 @@ function createEventEmbeds(event: RaidEvent, guild: Guild): EmbedBuilder[] {
     addRosterField("Class counts", classCountEntries.join(" · "));
   }
 
+  for (const [fieldName, entries] of [
+    ["Tentative", tentativeSignups],
+    ["Deny", deniedSignups]
+  ] as const) {
+    let chunk = "";
+    let chunkIndex = 0;
+    const addChunk = () => {
+      addRosterField(
+        `${fieldName}${chunkIndex > 0 ? " (continued)" : ""}`,
+        chunk
+      );
+      chunk = "";
+      chunkIndex += 1;
+    };
+
+    for (const [userId] of entries) {
+      const line = `<@${userId}>`;
+      const nextChunk = chunk ? `${chunk}\n${line}` : line;
+      if (nextChunk.length > 1000) addChunk();
+      chunk = chunk ? `${chunk}\n${line}` : line;
+    }
+    if (chunk) addChunk();
+  }
+
   if (embeds.length > 10) {
     throw new Error("This event roster is too large to fit in a Discord message.");
   }
